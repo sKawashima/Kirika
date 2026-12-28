@@ -5,7 +5,9 @@ export type BridgePair = {
 
 // Slack と Discord のチャンネルの組み合わせ。増やすときはここに 1 行足す。
 // 例: { slackChannelId: 'C0123456789', discordChannelId: '123456789012345678' }
-export const bridgePairs: BridgePair[] = []
+export const bridgePairs: BridgePair[] = [
+  { slackChannelId: 'C0D1CJ95X24', discordChannelId: '1586955463285539029' },
+]
 
 // Discord の Webhook で送れる添付 1 件の上限（ブーストなしのサーバーの上限）
 export const DISCORD_MAX_FILE_BYTES = 10 * 1024 * 1024
