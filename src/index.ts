@@ -1,3 +1,4 @@
+import initBridge from './bridge'
 import initCommands from './commands'
 import initEvents from './events'
 import app from './initBolt'
@@ -11,3 +12,4 @@ import initMessages from './messages'
 initCommands()
 initEvents()
 initMessages()
+initBridge()

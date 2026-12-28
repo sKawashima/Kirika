@@ -1,0 +1,91 @@
+const DISCORD_MAX_CONTENT_LENGTH = 2000
+
+// コードブロックとインラインコードの中身は変換しない
+const transformOutsideCode = (
+  text: string,
+  transform: (segment: string) => string,
+) =>
+  text
+    .split(/(```[\s\S]*?```|`[^`\n]*`)/)
+    .map((segment, index) => (index % 2 === 1 ? segment : transform(segment)))
+    .join('')
+
+const unescapeSlackEntities = (text: string) =>
+  text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+
+const escapeSlackEntities = (text: string) =>
+  text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
+export const slackToDiscordText = async (
+  text: string,
+  resolveUserName: (userId: string) => Promise<string>,
+) => {
+  const userIds = Array.from(
+    new Set(Array.from(text.matchAll(/<@([UW][A-Z0-9]+)/g), (m) => m[1])),
+  )
+  const userNames = new Map<string, string>()
+  await Promise.all(
+    userIds.map(async (id) => userNames.set(id, await resolveUserName(id))),
+  )
+
+  const convertSlackTokens = (segment: string) =>
+    segment.replace(/<([^<>\n]+)>/g, (_, inner: string) => {
+      const [target, label] = inner.split('|')
+      if (target.startsWith('@')) {
+        return `@${userNames.get(target.slice(1)) ?? label ?? 'unknown'}`
+      }
+      if (target.startsWith('#')) return `#${label || 'channel'}`
+      if (target.startsWith('!subteam')) return label || '@group'
+      if (target.startsWith('!')) return `@${label || target.slice(1)}`
+      if (target.startsWith('mailto:')) return label || target.slice(7)
+      if (!label || label === target) return target
+      return `[${label}](${target})`
+    })
+
+  const converted = transformOutsideCode(text, (segment) =>
+    convertSlackTokens(segment)
+      .replace(/(^|[\s(])\*([^*\n]+)\*(?=$|[\s.,!?)])/gm, '$1**$2**')
+      .replace(/(^|[\s(])~([^~\n]+)~(?=$|[\s.,!?)])/gm, '$1~~$2~~'),
+  )
+
+  return unescapeSlackEntities(converted)
+}
+
+// cleanContent（メンションが表示名に解決済みの本文）を渡す前提
+export const discordToSlackText = (cleanContent: string) =>
+  transformOutsideCode(cleanContent, (segment) =>
+    escapeSlackEntities(
+      segment
+        .replace(/<a?:(\w+):\d+>/g, ':$1:')
+        .replace(/<t:(\d+)(?::[a-zA-Z])?>/g, (_, seconds: string) =>
+          new Date(Number(seconds) * 1000).toLocaleString('ja-JP', {
+            timeZone: 'Asia/Tokyo',
+          }),
+        ),
+    )
+      .replace(/^&gt; /gm, '> ')
+      .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<$2|$1>')
+      .replace(/\*\*([^*\n]+)\*\*/g, '*$1*')
+      .replace(/~~([^~\n]+)~~/g, '~$1~')
+      .replace(/^#{1,3} (.+)$/gm, '*$1*'),
+  )
+
+// Discord の Webhook の名前には使えない語がある
+export const toDiscordUsername = (name: string) =>
+  name
+    .replace(/discord/gi, 'd1scord')
+    .replace(/clyde/gi, 'c1yde')
+    .slice(0, 80) || 'Slack user'
+
+export const splitForDiscord = (text: string) => {
+  const chunks: string[] = []
+  let rest = text
+  while (rest.length > DISCORD_MAX_CONTENT_LENGTH) {
+    const newline = rest.lastIndexOf('\n', DISCORD_MAX_CONTENT_LENGTH)
+    const cut = newline > 0 ? newline : DISCORD_MAX_CONTENT_LENGTH
+    chunks.push(rest.slice(0, cut))
+    rest = rest.slice(cut).replace(/^\n/, '')
+  }
+  if (rest) chunks.push(rest)
+  return chunks
+}
