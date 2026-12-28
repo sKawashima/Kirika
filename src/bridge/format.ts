@@ -91,12 +91,16 @@ export const toDiscordUsername = (name: string) =>
     .replace(/clyde/gi, 'c1yde')
     .slice(0, 80) || 'Slack user'
 
+const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff
+
 export const splitForDiscord = (text: string) => {
   const chunks: string[] = []
   let rest = text
   while (rest.length > DISCORD_MAX_CONTENT_LENGTH) {
     const newline = rest.lastIndexOf('\n', DISCORD_MAX_CONTENT_LENGTH)
-    const cut = newline > 0 ? newline : DISCORD_MAX_CONTENT_LENGTH
+    let cut = newline > 0 ? newline : DISCORD_MAX_CONTENT_LENGTH
+    // 絵文字などのサロゲートペアを 2 つの投稿に割らない
+    if (isHighSurrogate(rest.charCodeAt(cut - 1))) cut -= 1
     chunks.push(rest.slice(0, cut))
     rest = rest.slice(cut).replace(/^\n/, '')
   }
