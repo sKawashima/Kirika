@@ -1,4 +1,7 @@
 const DISCORD_MAX_CONTENT_LENGTH = 2000
+const CODE_FENCE = '```'
+// 投稿の頭で開き直すフェンスと、末尾で閉じるフェンスの分（改行込み）
+const CODE_FENCE_RESERVE = (CODE_FENCE.length + 1) * 2
 
 // コードブロックとインラインコードの中身には装飾の変換をかけない
 const transformOutsideCode = (
@@ -95,15 +98,48 @@ const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff
 
 export const splitForDiscord = (text: string) => {
   const chunks: string[] = []
+  const maxPieceLength = DISCORD_MAX_CONTENT_LENGTH - CODE_FENCE_RESERVE
   let rest = text
-  while (rest.length > DISCORD_MAX_CONTENT_LENGTH) {
-    const newline = rest.lastIndexOf('\n', DISCORD_MAX_CONTENT_LENGTH)
-    let cut = newline > 0 ? newline : DISCORD_MAX_CONTENT_LENGTH
-    // 絵文字などのサロゲートペアを 2 つの投稿に割らない
-    if (isHighSurrogate(rest.charCodeAt(cut - 1))) cut -= 1
-    chunks.push(rest.slice(0, cut))
-    rest = rest.slice(cut).replace(/^\n/, '')
+  let inCodeBlock = false
+
+  while (rest) {
+    let piece = rest
+    const fitsAsIs =
+      rest.length + (inCodeBlock ? CODE_FENCE.length + 1 : 0) <=
+      DISCORD_MAX_CONTENT_LENGTH
+    if (fitsAsIs) {
+      rest = ''
+    } else {
+      const newline = rest.lastIndexOf('\n', maxPieceLength)
+      // 改行が手前すぎるときは、短い投稿を作らずに上限で切る
+      let cut = newline > maxPieceLength / 2 ? newline : maxPieceLength
+      // フェンスの記号そのものを 2 つの投稿に割らない
+      let beforeBackticks = cut
+      while (
+        beforeBackticks > 0 &&
+        rest[beforeBackticks - 1] === '`' &&
+        rest[beforeBackticks] === '`'
+      ) {
+        beforeBackticks -= 1
+      }
+      if (beforeBackticks > 0) cut = beforeBackticks
+      // 絵文字などのサロゲートペアを 2 つの投稿に割らない
+      if (cut > 1 && isHighSurrogate(rest.charCodeAt(cut - 1))) cut -= 1
+      piece = rest.slice(0, cut)
+      rest = rest.slice(cut).replace(/^\n/, '')
+    }
+
+    // コードブロックの途中で切れたら、その投稿で閉じて次の投稿で開き直す
+    const startsInCodeBlock = inCodeBlock
+    const fenceCount = piece.split(CODE_FENCE).length - 1
+    if (fenceCount % 2 === 1) inCodeBlock = !inCodeBlock
+    const endsInCodeBlock = inCodeBlock && rest.length > 0
+    chunks.push(
+      `${startsInCodeBlock ? `${CODE_FENCE}\n` : ''}${piece}${
+        endsInCodeBlock ? `\n${CODE_FENCE}` : ''
+      }`,
+    )
   }
-  if (rest) chunks.push(rest)
+
   return chunks
 }
