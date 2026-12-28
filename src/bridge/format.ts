@@ -1,13 +1,16 @@
 const DISCORD_MAX_CONTENT_LENGTH = 2000
 
-// コードブロックとインラインコードの中身は変換しない
+// コードブロックとインラインコードの中身には装飾の変換をかけない
 const transformOutsideCode = (
   text: string,
   transform: (segment: string) => string,
+  transformCode: (segment: string) => string = (segment) => segment,
 ) =>
   text
     .split(/(```[\s\S]*?```|`[^`\n]*`)/)
-    .map((segment, index) => (index % 2 === 1 ? segment : transform(segment)))
+    .map((segment, index) =>
+      index % 2 === 1 ? transformCode(segment) : transform(segment),
+    )
     .join('')
 
 const unescapeSlackEntities = (text: string) =>
@@ -53,21 +56,25 @@ export const slackToDiscordText = async (
 
 // cleanContent（メンションが表示名に解決済みの本文）を渡す前提
 export const discordToSlackText = (cleanContent: string) =>
-  transformOutsideCode(cleanContent, (segment) =>
-    escapeSlackEntities(
-      segment
-        .replace(/<a?:(\w+):\d+>/g, ':$1:')
-        .replace(/<t:(\d+)(?::[a-zA-Z])?>/g, (_, seconds: string) =>
-          new Date(Number(seconds) * 1000).toLocaleString('ja-JP', {
-            timeZone: 'Asia/Tokyo',
-          }),
-        ),
-    )
-      .replace(/^&gt; /gm, '> ')
-      .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<$2|$1>')
-      .replace(/\*\*([^*\n]+)\*\*/g, '*$1*')
-      .replace(/~~([^~\n]+)~~/g, '~$1~')
-      .replace(/^#{1,3} (.+)$/gm, '*$1*'),
+  transformOutsideCode(
+    cleanContent,
+    (segment) =>
+      escapeSlackEntities(
+        segment
+          .replace(/<a?:(\w+):\d+>/g, ':$1:')
+          .replace(/<t:(\d+)(?::[a-zA-Z])?>/g, (_, seconds: string) =>
+            new Date(Number(seconds) * 1000).toLocaleString('ja-JP', {
+              timeZone: 'Asia/Tokyo',
+            }),
+          ),
+      )
+        .replace(/^&gt; /gm, '> ')
+        .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<$2|$1>')
+        .replace(/\*\*([^*\n]+)\*\*/g, '*$1*')
+        .replace(/~~([^~\n]+)~~/g, '~$1~')
+        .replace(/^#{1,3} (.+)$/gm, '*$1*'),
+    // Slack は表示時にエンティティを復号するので、コード内もエスケープは必要
+    escapeSlackEntities,
   )
 
 // Discord の Webhook の名前には使えない語がある
