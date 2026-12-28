@@ -36,7 +36,11 @@ const downloadDiscordFiles = async (message: Message) => {
 }
 
 const forwardToSlack = async (message: Message) => {
-  const pair = findPairByDiscordChannel(message.channelId)
+  // スレッド内の発言は channelId がスレッド自身の ID になるので、親で探す
+  const sourceChannelId = message.channel.isThread()
+    ? message.channel.parentId
+    : message.channelId
+  const pair = findPairByDiscordChannel(sourceChannelId)
   if (!pair) return
   // Webhook 経由の投稿（Slack から転送したもの）と bot の投稿は流さない
   if (message.webhookId || message.author.bot || message.system) return
