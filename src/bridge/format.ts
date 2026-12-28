@@ -87,12 +87,24 @@ export const discordToSlackText = (cleanContent: string) =>
     escapeSlackEntities,
   )
 
-// Discord の Webhook の名前には使えない語がある
-export const toDiscordUsername = (name: string) =>
-  name
-    .replace(/discord/gi, 'd1scord')
-    .replace(/clyde/gi, 'c1yde')
-    .slice(0, 80) || 'Slack user'
+const DISCORD_MAX_USERNAME_LENGTH = 80
+
+// 相手側で誰の発言かと出どころが分かるよう、名前の後ろにラベルを付ける
+export const withSourceLabel = (name: string, label: string) =>
+  `${name} [${label}]`
+
+// Discord の Webhook の名前には使えない語と長さの上限がある。
+// 長い名前はラベルが残るように名前の側を切る
+export const toDiscordUsername = (name: string, label: string) => {
+  const suffix = withSourceLabel('', label)
+  const safeName =
+    name
+      .replace(/discord/gi, 'd1scord')
+      .replace(/clyde/gi, 'c1yde')
+      .slice(0, DISCORD_MAX_USERNAME_LENGTH - suffix.length)
+      .trim() || 'Slack user'
+  return `${safeName}${suffix}`
+}
 
 const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff
 

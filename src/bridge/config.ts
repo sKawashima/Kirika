@@ -9,6 +9,10 @@ export const bridgePairs: BridgePair[] = [
   { slackChannelId: 'C0D1CJ95X24', discordChannelId: '1586955463285539029' },
 ]
 
+// 転送した発言の名前の後ろに付ける、出どころの表示
+export const SLACK_SOURCE_LABEL = 'ハマ帝国'
+export const DISCORD_SOURCE_LABEL = '特別自治区'
+
 // Discord の Webhook で送れる添付 1 件の上限（ブーストなしのサーバーの上限）
 export const DISCORD_MAX_FILE_BYTES = 10 * 1024 * 1024
 

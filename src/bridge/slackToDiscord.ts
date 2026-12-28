@@ -1,5 +1,9 @@
 import app from '../initBolt'
-import { DISCORD_MAX_FILE_BYTES, findPairBySlackChannel } from './config'
+import {
+  DISCORD_MAX_FILE_BYTES,
+  findPairBySlackChannel,
+  SLACK_SOURCE_LABEL,
+} from './config'
 import { forgetBridgeWebhook, getBridgeWebhook } from './discordClient'
 import {
   slackToDiscordText,
@@ -136,7 +140,7 @@ const forwardToDiscord = async (message: SlackMessage) => {
 
   const webhook = await getBridgeWebhook(pair.discordChannelId)
   const base = {
-    username: toDiscordUsername(profile.name),
+    username: toDiscordUsername(profile.name, SLACK_SOURCE_LABEL),
     avatarURL: profile.avatarUrl,
     allowedMentions: { parse: [] },
   }

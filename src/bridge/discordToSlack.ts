@@ -1,8 +1,12 @@
 import { Events, type Message, MessageType } from 'discord.js'
 import app from '../initBolt'
-import { findPairByDiscordChannel, SLACK_MAX_FILE_BYTES } from './config'
+import {
+  DISCORD_SOURCE_LABEL,
+  findPairByDiscordChannel,
+  SLACK_MAX_FILE_BYTES,
+} from './config'
 import { discordClient } from './discordClient'
-import { discordToSlackText } from './format'
+import { discordToSlackText, withSourceLabel } from './format'
 
 const FORWARDED_TYPES = [MessageType.Default, MessageType.Reply]
 
@@ -46,7 +50,10 @@ const forwardToSlack = async (message: Message) => {
   if (message.webhookId || message.author.bot || message.system) return
   if (!FORWARDED_TYPES.includes(message.type)) return
 
-  const name = message.member?.displayName ?? message.author.displayName
+  const name = withSourceLabel(
+    message.member?.displayName ?? message.author.displayName,
+    DISCORD_SOURCE_LABEL,
+  )
   const iconUrl = (message.member ?? message.author).displayAvatarURL({
     extension: 'png',
     size: 256,
