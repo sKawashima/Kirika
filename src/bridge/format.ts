@@ -47,8 +47,15 @@ export const slackToDiscordText = async (
 
   const converted = transformOutsideCode(text, (segment) =>
     convertSlackTokens(segment)
-      .replace(/(^|[\s(])\*([^*\n]+)\*(?=$|[\s.,!?)])/gm, '$1**$2**')
-      .replace(/(^|[\s(])~([^~\n]+)~(?=$|[\s.,!?)])/gm, '$1~~$2~~'),
+      // 日本語は空白で区切られないので、前後が英数字でなければ装飾とみなす
+      .replace(
+        /(?<![*A-Za-z0-9])\*(?=\S)([^*\n]*[^*\s])\*(?![*A-Za-z0-9])/g,
+        '**$1**',
+      )
+      .replace(
+        /(?<![~A-Za-z0-9])~(?=\S)([^~\n]*[^~\s])~(?![~A-Za-z0-9])/g,
+        '~~$1~~',
+      ),
   )
 
   return unescapeSlackEntities(converted)
