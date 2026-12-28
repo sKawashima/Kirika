@@ -4,13 +4,19 @@ import {
   findPairBySlackChannel,
   SLACK_SOURCE_LABEL,
 } from './config'
-import { forgetBridgeWebhook, getBridgeWebhook } from './discordClient'
+import {
+  ensureThreadOnMessage,
+  forgetBridgeWebhook,
+  getBridgeWebhook,
+} from './discordClient'
 import {
   slackToDiscordText,
   splitForDiscord,
   toDiscordUsername,
 } from './format'
 import {
+  discordCopies,
+  findDiscordThreadTarget,
   planDiscordEdit,
   slackMessageKey,
   slackOriginLinks,
@@ -30,6 +36,7 @@ type SlackMessage = {
   user?: string
   channel: string
   ts?: string
+  thread_ts?: string
   text?: string
   files?: SlackFile[]
 }
@@ -139,6 +146,30 @@ const toDiscordContent = async (text: string, notes: string[]) =>
     .filter((line) => line)
     .join('\n')
 
+// Slack のスレッドへの返信なら、Discord 側で入れるスレッドを用意する。
+// 親に対応する投稿が分からないときは、通常の発言として流す
+const resolveDiscordThreadId = async (
+  message: SlackMessage,
+  discordChannelId: string,
+) => {
+  if (!message.thread_ts || message.thread_ts === message.ts) return undefined
+
+  const target = await findDiscordThreadTarget(
+    message.channel,
+    message.thread_ts,
+  )
+  if (!target) return undefined
+  if (target.threadId) return target.threadId
+
+  try {
+    return await ensureThreadOnMessage(discordChannelId, target.messageId)
+  } catch (err) {
+    // スレッドを作る権限がないときなどは、通常の発言として流す
+    console.log(err)
+    return undefined
+  }
+}
+
 const forwardToDiscord = async (message: SlackMessage) => {
   const pair = findPairBySlackChannel(message.channel)
   if (!pair) return
@@ -154,6 +185,7 @@ const forwardToDiscord = async (message: SlackMessage) => {
   if (chunks.length === 0 && downloaded.length === 0) return
 
   const webhook = await getBridgeWebhook(pair.discordChannelId)
+  const threadId = await resolveDiscordThreadId(message, pair.discordChannelId)
   const username = toDiscordUsername(profile.name, SLACK_SOURCE_LABEL)
   const avatarURL = profile.avatarUrl
   const discordMessageIds: string[] = []
@@ -167,6 +199,7 @@ const forwardToDiscord = async (message: SlackMessage) => {
         allowedMentions: NO_MENTIONS,
         content: chunks[i],
         files: i === 0 ? downloaded : [],
+        threadId,
       })
       discordMessageIds.push(sent.id)
     }
@@ -179,11 +212,20 @@ const forwardToDiscord = async (message: SlackMessage) => {
       await slackOriginLinks.set(slackMessageKey(message.channel, message.ts), {
         discordChannelId: pair.discordChannelId,
         discordMessageIds,
+        discordThreadId: threadId,
         hasFiles: downloaded.length > 0,
         notes,
         username,
         avatarURL,
       })
+      for (const id of discordMessageIds) {
+        await discordCopies.set(id, {
+          slackTs: message.ts,
+          // 返信の ts はスレッドの親に使えないので、親の ts を覚えておく
+          slackThreadTs:
+            message.thread_ts !== message.ts ? message.thread_ts : undefined,
+        })
+      }
     }
   }
 }
@@ -197,11 +239,19 @@ const syncEditToDiscord = async (channel: string, ts: string, text: string) => {
   const plan = planDiscordEdit(link.discordMessageIds, chunks, link.hasFiles)
   const webhook = await getBridgeWebhook(link.discordChannelId)
 
+  const threadId = link.discordThreadId
+  const copy = await discordCopies.get(link.discordMessageIds[0])
+
   for (const { id, content } of plan.edits) {
-    await webhook.editMessage(id, { content, allowedMentions: NO_MENTIONS })
+    await webhook.editMessage(id, {
+      content,
+      allowedMentions: NO_MENTIONS,
+      threadId,
+    })
   }
   for (const id of plan.deletes) {
-    await webhook.deleteMessage(id).catch((err) => console.log(err))
+    await webhook.deleteMessage(id, threadId).catch((err) => console.log(err))
+    await discordCopies.delete(id)
   }
   const sentIds: string[] = []
   for (const content of plan.sends) {
@@ -210,8 +260,10 @@ const syncEditToDiscord = async (channel: string, ts: string, text: string) => {
       avatarURL: link.avatarURL,
       allowedMentions: NO_MENTIONS,
       content,
+      threadId,
     })
     sentIds.push(sent.id)
+    if (copy) await discordCopies.set(sent.id, copy)
   }
 
   await slackOriginLinks.set(key, {
@@ -228,7 +280,10 @@ const syncDeleteToDiscord = async (channel: string, ts: string) => {
   const webhook = await getBridgeWebhook(link.discordChannelId)
   for (const id of link.discordMessageIds) {
     // すでに Discord 側で消されていても、残りは消し切る
-    await webhook.deleteMessage(id).catch((err) => console.log(err))
+    await webhook
+      .deleteMessage(id, link.discordThreadId)
+      .catch((err) => console.log(err))
+    await discordCopies.delete(id)
   }
   await slackOriginLinks.delete(key)
 }

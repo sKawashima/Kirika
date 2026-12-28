@@ -12,7 +12,13 @@ import {
 } from './config'
 import { discordClient } from './discordClient'
 import { discordToSlackText, withSourceLabel } from './format'
-import { discordOriginLinks } from './messageLinks'
+import {
+  discordOriginLinks,
+  discordThreadRoots,
+  findSlackThreadTs,
+  slackCopies,
+  slackMessageKey,
+} from './messageLinks'
 
 const FORWARDED_TYPES = [MessageType.Default, MessageType.Reply]
 
@@ -69,6 +75,23 @@ const collectFileIds = (result: unknown) => {
     .flatMap((file) => (file.id ? [file.id] : []))
 }
 
+// Discord のスレッド内の発言と返信は、Slack では対応する投稿のスレッドに入れる。
+// 対応する投稿が分からないときは、通常の発言として流す
+const resolveSlackThreadTs = async (message: Message) => {
+  if (message.channel.isThread()) {
+    return (
+      (await discordThreadRoots.get(message.channelId)) ??
+      // 発言から作ったスレッドの ID は、元の発言の ID と同じ
+      (await findSlackThreadTs(message.channelId))
+    )
+  }
+  const repliedTo =
+    message.type === MessageType.Reply
+      ? message.reference?.messageId
+      : undefined
+  return repliedTo ? findSlackThreadTs(repliedTo) : undefined
+}
+
 const forwardToSlack = async (message: Message) => {
   // スレッド内の発言は channelId がスレッド自身の ID になるので、親で探す
   const sourceChannelId = message.channel.isThread()
@@ -84,6 +107,10 @@ const forwardToSlack = async (message: Message) => {
   const { downloaded, skipped } = await downloadDiscordFiles(message)
   const notes = skipped.map((file) => `（添付を転送できませんでした: ${file}）`)
   const text = toSlackText(message, notes)
+  const threadTs = await resolveSlackThreadTs(message)
+  const discordThreadId = message.channel.isThread()
+    ? message.channelId
+    : undefined
 
   let textTs: string | undefined
   let fileIds: string[] = []
@@ -95,6 +122,7 @@ const forwardToSlack = async (message: Message) => {
         text,
         username: name,
         icon_url: iconUrl,
+        thread_ts: threadTs,
       })
       textTs = posted.ts
     }
@@ -105,6 +133,7 @@ const forwardToSlack = async (message: Message) => {
         channel_id: pair.slackChannelId,
         initial_comment: `${name} の添付`,
         file_uploads: downloaded,
+        thread_ts: threadTs,
       })
       fileIds = collectFileIds(uploaded)
     }
@@ -113,10 +142,20 @@ const forwardToSlack = async (message: Message) => {
       await discordOriginLinks.set(message.id, {
         slackChannelId: pair.slackChannelId,
         textTs,
+        threadTs,
         fileIds,
         text,
         notes,
       })
+    }
+    // Slack で親になれる投稿は、Slack 側の返信から元の発言を引けるようにする
+    if (textTs && !threadTs) {
+      await slackCopies.set(slackMessageKey(pair.slackChannelId, textTs), {
+        discordMessageId: message.id,
+        discordThreadId,
+      })
+      // 親が見つからないスレッドは、最初の発言を Slack 側の親にする
+      if (discordThreadId) await discordThreadRoots.set(discordThreadId, textTs)
     }
   }
 }
@@ -146,6 +185,7 @@ const syncEditToSlack = async (updated: Message | PartialMessage) => {
       text,
       username: name,
       icon_url: iconUrl,
+      thread_ts: link.threadTs,
     })
     textTs = posted.ts
   } else if (textTs) {
