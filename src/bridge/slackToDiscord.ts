@@ -94,7 +94,8 @@ const downloadSlackFiles = async (files: SlackFile[]) => {
     try {
       const response = await fetch(file.url_private, {
         headers: { Authorization: `Bearer ${process.env.SLACK_BOT_TOKEN}` },
-        // リダイレクト先に token を持ち回らない
+        // 認証に失敗すると Slack は 302 を返す。追わないことで token を
+        // 別のホストへ持ち回らず、リダイレクト先のログイン画面も受け取らない
         redirect: 'manual',
       })
       const attachment = Buffer.from(await response.arrayBuffer())
