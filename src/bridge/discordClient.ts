@@ -2,6 +2,7 @@ import {
   ChannelType,
   Client,
   GatewayIntentBits,
+  Partials,
   type Webhook,
 } from 'discord.js'
 
@@ -13,6 +14,8 @@ export const discordClient = new Client({
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent,
   ],
+  // キャッシュにない古い発言の編集と削除も受け取る
+  partials: [Partials.Message],
 })
 
 const webhookCache = new Map<string, Webhook>()
