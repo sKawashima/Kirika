@@ -10,6 +10,11 @@ import {
   splitForDiscord,
   toDiscordUsername,
 } from './format'
+import {
+  planDiscordEdit,
+  slackMessageKey,
+  slackOriginLinks,
+} from './messageLinks'
 import { looksLikeLoginPage } from './slackFile'
 
 type SlackFile = {
@@ -24,8 +29,16 @@ type SlackMessage = {
   bot_id?: string
   user?: string
   channel: string
+  ts?: string
   text?: string
   files?: SlackFile[]
+}
+
+// 編集と削除は、同じ message イベントの subtype 違いで届く
+type SlackMessageEvent = SlackMessage & {
+  deleted_ts?: string
+  message?: SlackMessage
+  previous_message?: SlackMessage
 }
 
 type SlackProfile = { name: string; avatarUrl?: string }
@@ -119,6 +132,13 @@ const downloadSlackFiles = async (files: SlackFile[]) => {
   return { downloaded, skipped }
 }
 
+const NO_MENTIONS = { parse: [] }
+
+const toDiscordContent = async (text: string, notes: string[]) =>
+  [await slackToDiscordText(text, resolveUserName), ...notes]
+    .filter((line) => line)
+    .join('\n')
+
 const forwardToDiscord = async (message: SlackMessage) => {
   const pair = findPairBySlackChannel(message.channel)
   if (!pair) return
@@ -126,46 +146,122 @@ const forwardToDiscord = async (message: SlackMessage) => {
   if (message.bot_id || !message.user) return
 
   const profile = await getSlackProfile(message.user)
-  const text = await slackToDiscordText(message.text ?? '', resolveUserName)
   const { downloaded, skipped } = await downloadSlackFiles(message.files ?? [])
-
-  const content = [
-    text,
-    ...skipped.map((name) => `（添付を転送できませんでした: ${name}）`),
-  ]
-    .filter((line) => line)
-    .join('\n')
-  const chunks = splitForDiscord(content)
+  const notes = skipped.map((name) => `（添付を転送できませんでした: ${name}）`)
+  const chunks = splitForDiscord(
+    await toDiscordContent(message.text ?? '', notes),
+  )
   if (chunks.length === 0 && downloaded.length === 0) return
 
   const webhook = await getBridgeWebhook(pair.discordChannelId)
-  const base = {
-    username: toDiscordUsername(profile.name, SLACK_SOURCE_LABEL),
-    avatarURL: profile.avatarUrl,
-    allowedMentions: { parse: [] },
-  }
+  const username = toDiscordUsername(profile.name, SLACK_SOURCE_LABEL)
+  const avatarURL = profile.avatarUrl
+  const discordMessageIds: string[] = []
 
   try {
-    // 添付は最後の投稿に付ける
+    // 添付は先頭の投稿に付ける。編集で後ろの投稿が増減しても添付が残る
     for (let i = 0; i < Math.max(chunks.length, 1); i++) {
-      const isLast = i >= chunks.length - 1
-      await webhook.send({
-        ...base,
+      const sent = await webhook.send({
+        username,
+        avatarURL,
+        allowedMentions: NO_MENTIONS,
         content: chunks[i],
-        files: isLast ? downloaded : [],
+        files: i === 0 ? downloaded : [],
       })
+      discordMessageIds.push(sent.id)
     }
   } catch (err) {
     // Webhook が消されていた場合に備えて、次回は取り直す
     forgetBridgeWebhook(pair.discordChannelId)
     throw err
+  } finally {
+    if (message.ts && discordMessageIds.length > 0) {
+      await slackOriginLinks.set(slackMessageKey(message.channel, message.ts), {
+        discordChannelId: pair.discordChannelId,
+        discordMessageIds,
+        hasFiles: downloaded.length > 0,
+        notes,
+        username,
+        avatarURL,
+      })
+    }
   }
+}
+
+const syncEditToDiscord = async (channel: string, ts: string, text: string) => {
+  const key = slackMessageKey(channel, ts)
+  const link = await slackOriginLinks.get(key)
+  if (!link) return
+
+  const chunks = splitForDiscord(await toDiscordContent(text, link.notes))
+  const plan = planDiscordEdit(link.discordMessageIds, chunks, link.hasFiles)
+  const webhook = await getBridgeWebhook(link.discordChannelId)
+
+  for (const { id, content } of plan.edits) {
+    await webhook.editMessage(id, { content, allowedMentions: NO_MENTIONS })
+  }
+  for (const id of plan.deletes) {
+    await webhook.deleteMessage(id).catch((err) => console.log(err))
+  }
+  const sentIds: string[] = []
+  for (const content of plan.sends) {
+    const sent = await webhook.send({
+      username: link.username,
+      avatarURL: link.avatarURL,
+      allowedMentions: NO_MENTIONS,
+      content,
+    })
+    sentIds.push(sent.id)
+  }
+
+  await slackOriginLinks.set(key, {
+    ...link,
+    discordMessageIds: [...plan.edits.map(({ id }) => id), ...sentIds],
+  })
+}
+
+const syncDeleteToDiscord = async (channel: string, ts: string) => {
+  const key = slackMessageKey(channel, ts)
+  const link = await slackOriginLinks.get(key)
+  if (!link) return
+
+  const webhook = await getBridgeWebhook(link.discordChannelId)
+  for (const id of link.discordMessageIds) {
+    // すでに Discord 側で消されていても、残りは消し切る
+    await webhook.deleteMessage(id).catch((err) => console.log(err))
+  }
+  await slackOriginLinks.delete(key)
+}
+
+export const handleSlackMessage = async (event: SlackMessageEvent) => {
+  if (event.subtype === 'message_deleted') {
+    if (event.deleted_ts) {
+      await syncDeleteToDiscord(event.channel, event.deleted_ts)
+    }
+    return
+  }
+
+  if (event.subtype === 'message_changed') {
+    const ts = event.message?.ts
+    if (!ts) return
+    // 返信の付いた発言を消すと、削除ではなく tombstone への変更として届く
+    if (event.message.subtype === 'tombstone') {
+      await syncDeleteToDiscord(event.channel, ts)
+      return
+    }
+    // リンクの展開や返信数の更新でも届くので、本文が変わったときだけ反映する
+    if (event.message.text === event.previous_message?.text) return
+    await syncEditToDiscord(event.channel, ts, event.message.text ?? '')
+    return
+  }
+
+  await forwardToDiscord(event)
 }
 
 export const initSlackToDiscord = () => {
   app.message(async ({ message }) => {
     try {
-      await forwardToDiscord(message as SlackMessage)
+      await handleSlackMessage(message as SlackMessageEvent)
     } catch (err) {
       console.log(err)
     }

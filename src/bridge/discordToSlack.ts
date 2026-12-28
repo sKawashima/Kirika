@@ -1,4 +1,9 @@
-import { Events, type Message, MessageType } from 'discord.js'
+import {
+  Events,
+  type Message,
+  MessageType,
+  type PartialMessage,
+} from 'discord.js'
 import app from '../initBolt'
 import {
   DISCORD_SOURCE_LABEL,
@@ -7,6 +12,7 @@ import {
 } from './config'
 import { discordClient } from './discordClient'
 import { discordToSlackText, withSourceLabel } from './format'
+import { discordOriginLinks } from './messageLinks'
 
 const FORWARDED_TYPES = [MessageType.Default, MessageType.Reply]
 
@@ -39,6 +45,30 @@ const downloadDiscordFiles = async (message: Message) => {
   return { downloaded, skipped }
 }
 
+const getIdentity = (message: Message) => ({
+  name: withSourceLabel(
+    message.member?.displayName ?? message.author.displayName,
+    DISCORD_SOURCE_LABEL,
+  ),
+  iconUrl: (message.member ?? message.author).displayAvatarURL({
+    extension: 'png',
+    size: 256,
+  }),
+})
+
+const toSlackText = (message: Message, notes: string[]) =>
+  [discordToSlackText(message.cleanContent), ...notes]
+    .filter((line) => line)
+    .join('\n')
+
+// files.uploadV2 の応答は、アップロードごとの結果の中にファイルが入っている
+const collectFileIds = (result: unknown) => {
+  const uploads = (result as { files?: { files?: { id?: string }[] }[] }).files
+  return (uploads ?? [])
+    .flatMap((upload) => upload.files ?? [])
+    .flatMap((file) => (file.id ? [file.id] : []))
+}
+
 const forwardToSlack = async (message: Message) => {
   // スレッド内の発言は channelId がスレッド自身の ID になるので、親で探す
   const sourceChannelId = message.channel.isThread()
@@ -50,48 +80,123 @@ const forwardToSlack = async (message: Message) => {
   if (message.webhookId || message.author.bot || message.system) return
   if (!FORWARDED_TYPES.includes(message.type)) return
 
-  const name = withSourceLabel(
-    message.member?.displayName ?? message.author.displayName,
-    DISCORD_SOURCE_LABEL,
-  )
-  const iconUrl = (message.member ?? message.author).displayAvatarURL({
-    extension: 'png',
-    size: 256,
-  })
+  const { name, iconUrl } = getIdentity(message)
   const { downloaded, skipped } = await downloadDiscordFiles(message)
+  const notes = skipped.map((file) => `（添付を転送できませんでした: ${file}）`)
+  const text = toSlackText(message, notes)
 
-  const text = [
-    discordToSlackText(message.cleanContent),
-    ...skipped.map((file) => `（添付を転送できませんでした: ${file}）`),
-  ]
-    .filter((line) => line)
-    .join('\n')
+  let textTs: string | undefined
+  let fileIds: string[] = []
 
-  if (text) {
-    await app.client.chat.postMessage({
-      channel: pair.slackChannelId,
+  try {
+    if (text) {
+      const posted = await app.client.chat.postMessage({
+        channel: pair.slackChannelId,
+        text,
+        username: name,
+        icon_url: iconUrl,
+      })
+      textTs = posted.ts
+    }
+
+    if (downloaded.length > 0) {
+      // ファイル投稿は名前とアイコンを差し替えられないので、コメントで発言者を示す
+      const uploaded = await app.client.files.uploadV2({
+        channel_id: pair.slackChannelId,
+        initial_comment: `${name} の添付`,
+        file_uploads: downloaded,
+      })
+      fileIds = collectFileIds(uploaded)
+    }
+  } finally {
+    if (textTs || fileIds.length > 0) {
+      await discordOriginLinks.set(message.id, {
+        slackChannelId: pair.slackChannelId,
+        textTs,
+        fileIds,
+        text,
+        notes,
+      })
+    }
+  }
+}
+
+const syncEditToSlack = async (updated: Message | PartialMessage) => {
+  const link = await discordOriginLinks.get(updated.id)
+  if (!link) return
+
+  // 古い発言は本文を持たない状態で届くので、取り直す
+  const message = (updated.partial ? await updated.fetch() : updated) as Message
+  const text = toSlackText(message, link.notes)
+  // 埋め込みの展開などでも届くので、本文が変わったときだけ反映する
+  if (text === link.text) return
+
+  let textTs = link.textTs
+  if (text && textTs) {
+    await app.client.chat.update({
+      channel: link.slackChannelId,
+      ts: textTs,
+      text,
+    })
+  } else if (text) {
+    // 添付だけだった発言に、編集で本文が付いた
+    const { name, iconUrl } = getIdentity(message)
+    const posted = await app.client.chat.postMessage({
+      channel: link.slackChannelId,
       text,
       username: name,
       icon_url: iconUrl,
     })
+    textTs = posted.ts
+  } else if (textTs) {
+    // 編集で本文が消え、添付だけが残った
+    await app.client.chat.delete({ channel: link.slackChannelId, ts: textTs })
+    textTs = undefined
   }
 
-  if (downloaded.length > 0) {
-    // ファイル投稿は名前とアイコンを差し替えられないので、コメントで発言者を示す
-    await app.client.files.uploadV2({
-      channel_id: pair.slackChannelId,
-      initial_comment: `${name} の添付`,
-      file_uploads: downloaded,
-    })
-  }
+  await discordOriginLinks.set(updated.id, { ...link, text, textTs })
 }
 
-export const initDiscordToSlack = () => {
-  discordClient.on(Events.MessageCreate, async (message) => {
+const syncDeleteToSlack = async (messageId: string) => {
+  const link = await discordOriginLinks.get(messageId)
+  if (!link) return
+
+  // すでに Slack 側で消されていても、残りは消し切る
+  if (link.textTs) {
+    await app.client.chat
+      .delete({ channel: link.slackChannelId, ts: link.textTs })
+      .catch((err) => console.log(err))
+  }
+  for (const file of link.fileIds) {
+    await app.client.files.delete({ file }).catch((err) => console.log(err))
+  }
+  await discordOriginLinks.delete(messageId)
+}
+
+const logErrors =
+  <Args extends unknown[]>(handler: (...args: Args) => Promise<void>) =>
+  async (...args: Args) => {
     try {
-      await forwardToSlack(message)
+      await handler(...args)
     } catch (err) {
       console.log(err)
     }
-  })
+  }
+
+export const initDiscordToSlack = () => {
+  discordClient.on(Events.MessageCreate, logErrors(forwardToSlack))
+  discordClient.on(
+    Events.MessageUpdate,
+    logErrors(async (_previous, updated) => syncEditToSlack(updated)),
+  )
+  discordClient.on(
+    Events.MessageDelete,
+    logErrors(async (deleted) => syncDeleteToSlack(deleted.id)),
+  )
+  discordClient.on(
+    Events.MessageBulkDelete,
+    logErrors(async (deleted) => {
+      for (const id of deleted.keys()) await syncDeleteToSlack(id)
+    }),
+  )
 }
