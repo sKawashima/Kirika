@@ -26,6 +26,18 @@ type SlackProfile = { name: string; avatarUrl?: string }
 
 const FORWARDED_SUBTYPES = [undefined, 'file_share', 'thread_broadcast']
 const PROFILE_TTL_MS = 60 * 60 * 1000
+const SLACK_FILE_HOST = 'files.slack.com'
+
+// 外部サービスのファイルは url_private が Slack 以外を指すので、
+// bot token を付けてよい相手かを確かめる
+const isSlackHostedFile = (url: string) => {
+  try {
+    const { protocol, hostname } = new URL(url)
+    return protocol === 'https:' && hostname === SLACK_FILE_HOST
+  } catch {
+    return false
+  }
+}
 
 const profileCache = new Map<
   string,
@@ -65,13 +77,19 @@ const downloadSlackFiles = async (files: SlackFile[]) => {
 
   for (const file of files) {
     const name = file.name || 'file'
-    if (!file.url_private || (file.size ?? 0) > DISCORD_MAX_FILE_BYTES) {
+    if (
+      !file.url_private ||
+      !isSlackHostedFile(file.url_private) ||
+      (file.size ?? 0) > DISCORD_MAX_FILE_BYTES
+    ) {
       skipped.push(name)
       continue
     }
     try {
       const response = await fetch(file.url_private, {
         headers: { Authorization: `Bearer ${process.env.SLACK_BOT_TOKEN}` },
+        // リダイレクト先に token を持ち回らない
+        redirect: 'manual',
       })
       const contentType = response.headers.get('content-type') ?? ''
       // 権限不足だとログイン画面の HTML が 200 で返ってくる
