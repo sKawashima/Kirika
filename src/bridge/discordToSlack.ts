@@ -1,4 +1,5 @@
 import {
+  type Attachment,
   Events,
   type Message,
   MessageType,
@@ -22,9 +23,36 @@ import {
 
 const FORWARDED_TYPES = [MessageType.Default, MessageType.Reply]
 
-// Discord の添付 URL は期限付きなので、取得して Slack に上げ直す
-const downloadDiscordFiles = async (message: Message) => {
-  const downloaded: { file: Buffer; filename: string }[] = []
+type UploadedFile = { id: string; title: string }
+
+// 添付 1 件を Discord から取得して、Slack のアップロード先に送る。
+// この時点ではまだチャンネルには出ない
+const transferAttachment = async (
+  attachment: Attachment,
+): Promise<UploadedFile> => {
+  const downloaded = await fetch(attachment.url)
+  if (!downloaded.ok) {
+    throw new Error(`Failed to download ${attachment.name}`)
+  }
+  const body = Buffer.from(await downloaded.arrayBuffer())
+
+  const { upload_url, file_id } = await app.client.files.getUploadURLExternal({
+    filename: attachment.name,
+    length: body.length,
+  })
+  const uploaded = await fetch(upload_url, { method: 'POST', body })
+  if (!uploaded.ok) {
+    throw new Error(`Failed to upload ${attachment.name}`)
+  }
+
+  return { id: file_id, title: attachment.name }
+}
+
+// Discord の添付 URL は期限付きなので、取得して Slack に上げ直す。
+// まとめて取得するとメモリを使い切るので、1 件ずつ取得して送り、
+// 同時にメモリに載るのを 1 件分に抑える
+const transferDiscordFiles = async (message: Message) => {
+  const uploaded: UploadedFile[] = []
   const skipped: string[] = []
 
   for (const attachment of message.attachments.values()) {
@@ -33,22 +61,14 @@ const downloadDiscordFiles = async (message: Message) => {
       continue
     }
     try {
-      const response = await fetch(attachment.url)
-      if (!response.ok) {
-        skipped.push(attachment.name)
-        continue
-      }
-      downloaded.push({
-        file: Buffer.from(await response.arrayBuffer()),
-        filename: attachment.name,
-      })
+      uploaded.push(await transferAttachment(attachment))
     } catch (err) {
       console.log(err)
       skipped.push(attachment.name)
     }
   }
 
-  return { downloaded, skipped }
+  return { uploaded, skipped }
 }
 
 const getIdentity = (message: Message) => ({
@@ -66,14 +86,6 @@ const toSlackText = (message: Message, notes: string[]) =>
   [discordToSlackText(message.cleanContent), ...notes]
     .filter((line) => line)
     .join('\n')
-
-// files.uploadV2 の応答は、アップロードごとの結果の中にファイルが入っている
-const collectFileIds = (result: unknown) => {
-  const uploads = (result as { files?: { files?: { id?: string }[] }[] }).files
-  return (uploads ?? [])
-    .flatMap((upload) => upload.files ?? [])
-    .flatMap((file) => (file.id ? [file.id] : []))
-}
 
 // Discord のスレッド内の発言と返信は、Slack では対応する投稿のスレッドに入れる。
 // 対応する投稿が分からないときは、通常の発言として流す
@@ -104,7 +116,7 @@ const forwardToSlack = async (message: Message) => {
   if (!FORWARDED_TYPES.includes(message.type)) return
 
   const { name, iconUrl } = getIdentity(message)
-  const { downloaded, skipped } = await downloadDiscordFiles(message)
+  const { uploaded, skipped } = await transferDiscordFiles(message)
   const notes = skipped.map((file) => `（添付を転送できませんでした: ${file}）`)
   const text = toSlackText(message, notes)
   const threadTs = await resolveSlackThreadTs(message)
@@ -127,15 +139,16 @@ const forwardToSlack = async (message: Message) => {
       textTs = posted.ts
     }
 
-    if (downloaded.length > 0) {
+    if (uploaded.length > 0) {
+      // 送っておいたファイルを、1 つの投稿としてチャンネルに出す。
       // ファイル投稿は名前とアイコンを差し替えられないので、コメントで発言者を示す
-      const uploaded = await app.client.files.uploadV2({
+      await app.client.files.completeUploadExternal({
         channel_id: pair.slackChannelId,
         initial_comment: `${name} の添付`,
-        file_uploads: downloaded,
+        files: uploaded,
         thread_ts: threadTs,
       })
-      fileIds = collectFileIds(uploaded)
+      fileIds = uploaded.map((file) => file.id)
     }
   } finally {
     if (textTs || fileIds.length > 0) {

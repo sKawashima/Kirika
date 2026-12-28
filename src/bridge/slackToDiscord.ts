@@ -1,6 +1,7 @@
 import app from '../initBolt'
 import {
   DISCORD_MAX_FILE_BYTES,
+  DISCORD_MAX_TOTAL_FILE_BYTES,
   findPairBySlackChannel,
   SLACK_SOURCE_LABEL,
 } from './config'
@@ -100,13 +101,17 @@ const resolveUserName = async (userId: string) => {
 const downloadSlackFiles = async (files: SlackFile[]) => {
   const downloaded: { attachment: Buffer; name: string }[] = []
   const skipped: string[] = []
+  // 1 回の投稿に載せられる残りの大きさ。入り切らない添付は送らない
+  let remainingBytes = DISCORD_MAX_TOTAL_FILE_BYTES
 
   for (const file of files) {
     const name = file.name || 'file'
+    const size = file.size ?? 0
     if (
       !file.url_private ||
       !isSlackHostedFile(file.url_private) ||
-      (file.size ?? 0) > DISCORD_MAX_FILE_BYTES
+      size > DISCORD_MAX_FILE_BYTES ||
+      size > remainingBytes
     ) {
       skipped.push(name)
       continue
@@ -125,10 +130,11 @@ const downloadSlackFiles = async (files: SlackFile[]) => {
         expectedBytes: file.size,
         actualBytes: attachment.length,
       })
-      if (!response.ok || isLoginPage) {
+      if (!response.ok || isLoginPage || attachment.length > remainingBytes) {
         skipped.push(name)
         continue
       }
+      remainingBytes -= attachment.length
       downloaded.push({ attachment, name })
     } catch (err) {
       console.log(err)
