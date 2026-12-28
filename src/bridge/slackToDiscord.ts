@@ -10,6 +10,7 @@ import {
   splitForDiscord,
   toDiscordUsername,
 } from './format'
+import { looksLikeLoginPage } from './slackFile'
 
 type SlackFile = {
   name?: string
@@ -96,20 +97,18 @@ const downloadSlackFiles = async (files: SlackFile[]) => {
         // リダイレクト先に token を持ち回らない
         redirect: 'manual',
       })
-      const contentType = response.headers.get('content-type') ?? ''
-      // 権限不足だとログイン画面の HTML が返ることがある。
-      // HTML ファイルそのものの添付とは mimetype で区別する
-      const isLoginPage =
-        contentType.startsWith('text/html') &&
-        !file.mimetype?.startsWith('text/html')
+      const attachment = Buffer.from(await response.arrayBuffer())
+      const isLoginPage = looksLikeLoginPage({
+        responseContentType: response.headers.get('content-type') ?? '',
+        fileMimetype: file.mimetype,
+        expectedBytes: file.size,
+        actualBytes: attachment.length,
+      })
       if (!response.ok || isLoginPage) {
         skipped.push(name)
         continue
       }
-      downloaded.push({
-        attachment: Buffer.from(await response.arrayBuffer()),
-        name,
-      })
+      downloaded.push({ attachment, name })
     } catch (err) {
       console.log(err)
       skipped.push(name)
