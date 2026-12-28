@@ -42,3 +42,29 @@ export const getBridgeWebhook = async (channelId: string) => {
 
 export const forgetBridgeWebhook = (channelId: string) =>
   webhookCache.delete(channelId)
+
+const THREAD_NAME_MAX_LENGTH = 50
+
+const toThreadName = (content: string) =>
+  content.replace(/\s+/g, ' ').trim().slice(0, THREAD_NAME_MAX_LENGTH) ||
+  'スレッド'
+
+// 発言にぶら下がるスレッドを用意して、その ID を返す。
+// 発言から作ったスレッドの ID は、元の発言の ID と同じになる
+export const ensureThreadOnMessage = async (
+  channelId: string,
+  messageId: string,
+) => {
+  const channel = await discordClient.channels.fetch(channelId)
+  if (channel?.type !== ChannelType.GuildText) {
+    throw new Error(`Discord channel ${channelId} is not a text channel`)
+  }
+
+  const message = await channel.messages.fetch(messageId)
+  if (message.hasThread) return message.id
+
+  const thread = await message.startThread({
+    name: toThreadName(message.cleanContent),
+  })
+  return thread.id
+}
