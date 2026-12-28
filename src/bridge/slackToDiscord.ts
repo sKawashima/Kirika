@@ -9,6 +9,7 @@ import {
 
 type SlackFile = {
   name?: string
+  mimetype?: string
   size?: number
   url_private?: string
 }
@@ -92,8 +93,12 @@ const downloadSlackFiles = async (files: SlackFile[]) => {
         redirect: 'manual',
       })
       const contentType = response.headers.get('content-type') ?? ''
-      // 権限不足だとログイン画面の HTML が 200 で返ってくる
-      if (!response.ok || contentType.startsWith('text/html')) {
+      // 権限不足だとログイン画面の HTML が返ることがある。
+      // HTML ファイルそのものの添付とは mimetype で区別する
+      const isLoginPage =
+        contentType.startsWith('text/html') &&
+        !file.mimetype?.startsWith('text/html')
+      if (!response.ok || isLoginPage) {
         skipped.push(name)
         continue
       }
