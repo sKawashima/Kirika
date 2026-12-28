@@ -1,0 +1,26 @@
+export type BridgePair = {
+  slackChannelId: string
+  discordChannelId: string
+}
+
+// Slack と Discord のチャンネルの組み合わせ。増やすときはここに 1 行足す。
+// 例: { slackChannelId: 'C0123456789', discordChannelId: '123456789012345678' }
+export const bridgePairs: BridgePair[] = [
+  { slackChannelId: 'C0D1CJ95X24', discordChannelId: '1586955463285539029' },
+]
+
+// 転送した発言の名前の後ろに付ける、出どころの表示
+export const SLACK_SOURCE_LABEL = 'ハマ帝国'
+export const DISCORD_SOURCE_LABEL = '特別自治区'
+
+// Discord の Webhook で送れる添付 1 件の上限（ブーストなしのサーバーの上限）
+export const DISCORD_MAX_FILE_BYTES = 10 * 1024 * 1024
+
+// Slack へ再アップロードする添付 1 件の上限（メモリに載せるので控えめにする）
+export const SLACK_MAX_FILE_BYTES = 50 * 1024 * 1024
+
+export const findPairBySlackChannel = (channelId: string) =>
+  bridgePairs.find((pair) => pair.slackChannelId === channelId)
+
+export const findPairByDiscordChannel = (channelId: string) =>
+  bridgePairs.find((pair) => pair.discordChannelId === channelId)

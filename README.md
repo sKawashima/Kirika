@@ -9,6 +9,7 @@ Add env file
 ```env
 SLACK_BOT_TOKEN # from OAuth & Permissions
 SLACK_SIGNING_SECRET # from  Basic Information
+DISCORD_BOT_TOKEN # optional, required for the Discord bridge together with channel pairs in src/bridge/config.ts (see docs/discord-bridge.md)
 ```
 
 ```bash
